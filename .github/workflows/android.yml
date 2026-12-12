@@ -24,7 +24,7 @@ jobs:
       - name: Install Android SDK packages
         shell: bash
         run: |
-          sdkmanager --install "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
       - name: Build APK
         run: gradle --no-daemon :app:assembleDebug
       - name: Upload APK artifact
