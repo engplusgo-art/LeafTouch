@@ -11,6 +11,7 @@ class AirPlayDecoder(private val surface: Surface) {
     private var codec: MediaCodec? = null
     private var configured = false
 
+    @Synchronized
     fun onVideoData(
         data: ByteArray,
         isH265: Boolean,
@@ -239,6 +240,7 @@ class AirPlayDecoder(private val surface: Surface) {
         }
     }
 
+    @Synchronized
     fun release() {
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
