@@ -122,7 +122,12 @@ class AirPlayReceiverService : Service(), AirPlayCallback {
     }
     override fun onAudioData(data: ByteArray, remoteNtpNs: Long) { audio?.process(data, remoteNtpNs) }
     override fun onAudioFlush() { audio?.flush() }
-    override fun onConnected() { listener?.onConnected() }
+    override fun onConnected() {
+        // A reconnect may begin with inter frames. Re-send the most recent SPS/PPS
+        // (or VPS/SPS/PPS) so a decoder recreated after disconnect can initialize.
+        lastCodecConfig?.let { (data, h265) -> listener?.onVideoData(data, h265, 0L) }
+        listener?.onConnected()
+    }
     override fun onDisconnected() {
         AvSync.reset()
         audio?.release()
