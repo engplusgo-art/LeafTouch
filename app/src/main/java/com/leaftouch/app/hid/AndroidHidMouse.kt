@@ -58,11 +58,18 @@ class AndroidHidMouse(context: Context) : HidMousePort, AutoCloseable {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
             isRegistered = registered
             Log.i(TAG, "HID registered=$registered")
+            // Android reports the host already attached to this HID app here.
+            // After process recreation this callback can arrive without a separate
+            // onConnectionStateChanged(STATE_CONNECTED); reflect that state or send()
+            // will silently discard every input until the user taps the iPhone BT entry.
             if (pluggedDevice != null) {
                 host = pluggedDevice
+                isConnected = registered
                 preferences.edit().putString("last_host_address", pluggedDevice.address).apply()
-            } else if (registered) {
-                hid?.let(::reconnectRememberedHost)
+                Log.i(TAG, "HID app restored with plugged host; connected=$isConnected")
+            } else {
+                isConnected = false
+                if (registered) hid?.let(::reconnectRememberedHost)
             }
         }
 
