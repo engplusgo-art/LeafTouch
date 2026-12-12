@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.util.Log
 import android.view.Gravity
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -29,6 +30,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
     private lateinit var videoView: SurfaceView
     private lateinit var status: TextView
     private var decoder: AirPlayDecoder? = null
+    private var videoSurface: Surface? = null
     private var hid: AndroidHidMouse? = null
     private var touchLayer: TransparentTouchLayer? = null
     private var receiver: AirPlayReceiverService? = null
@@ -137,8 +139,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        videoSurface = holder.surface
         decoder?.release()
         decoder = AirPlayDecoder(holder.surface)
+        // The service may have connected before the Surface existed. Reattach to replay
+        // the latest codec parameter-set frame into this fresh decoder.
+        receiver?.setListener(null)
+        receiver?.setListener(this)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
@@ -146,6 +153,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         decoder?.release()
         decoder = null
+        videoSurface = null
     }
 
     private fun updateVideoSize(width: Int, height: Int) {
