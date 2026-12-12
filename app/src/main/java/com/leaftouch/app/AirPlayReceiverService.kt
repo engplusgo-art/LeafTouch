@@ -10,6 +10,7 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import com.leaftouch.app.hid.AndroidHidMouse
 import com.leaftouch.app.hid.HidMousePort
 import dev.aquiles.airplayandroidtv.*
 
@@ -36,6 +37,7 @@ class AirPlayReceiverService : Service(), AirPlayCallback {
     @Volatile private var startupError: String? = null
     private var nsd: AirPlayNsdService? = null
     private var audio: AirPlayAudioPlayer? = null
+    @Volatile private var hidMouse: AndroidHidMouse? = null
     private var lastCodecConfig: Pair<ByteArray, Boolean>? = null
     private val receiverName by lazy { "LeafTouch-" + Build.MODEL }
 
@@ -74,6 +76,19 @@ class AirPlayReceiverService : Service(), AirPlayCallback {
             notifyError(startupError!!)
         }
     }
+
+    @Synchronized
+    fun initializeHid() {
+        if (hidMouse != null) return
+        try {
+            hidMouse = AndroidHidMouse(applicationContext)
+            Log.i(TAG, "Bluetooth HID initialized in foreground service")
+        } catch (t: Throwable) {
+            Log.e(TAG, "Bluetooth HID initialization failed", t)
+        }
+    }
+
+    fun hidMousePort(): HidMousePort = hidMouse ?: HidMousePort.NotConnected
 
     fun setListener(newListener: Listener?) {
         listener = newListener
@@ -141,6 +156,8 @@ class AirPlayReceiverService : Service(), AirPlayCallback {
         listener = null
         audio?.release()
         audio = null
+        hidMouse?.close()
+        hidMouse = null
         runCatching { nsd?.unregister() }
         nsd = null
         if (started) runCatching { AirPlayBridge.nativeStop() }
