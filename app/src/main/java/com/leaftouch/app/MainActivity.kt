@@ -19,7 +19,6 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
-import com.leaftouch.app.hid.AndroidHidMouse
 import com.leaftouch.app.hid.HidMousePort
 import com.leaftouch.app.touch.TransparentTouchLayer
 import dev.aquiles.airplayandroidtv.AirPlayDecoder
@@ -31,7 +30,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
     private lateinit var status: TextView
     private var decoder: AirPlayDecoder? = null
     private var videoSurface: Surface? = null
-    private var hid: AndroidHidMouse? = null
     private var touchLayer: TransparentTouchLayer? = null
     private var receiver: AirPlayReceiverService? = null
     private var bound = false
@@ -42,6 +40,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             receiver = (binder as? AirPlayReceiverService.LocalBinder)?.service()
             receiver?.setListener(this@MainActivity)
+            if (hasBluetoothPermissions()) receiver?.initializeHid()
+            refreshTouchLayer()
             status.text = "LeafTouch\n等待 iPhone AirPlay…"
         }
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -107,6 +107,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
         super.onStop()
     }
 
+    private fun hasBluetoothPermissions(): Boolean = Build.VERSION.SDK_INT < 31 ||
+        (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
+         checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED)
+
     private fun requestBluetoothPermissions() {
         if (Build.VERSION.SDK_INT >= 31) {
             val required = arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE)
@@ -126,16 +130,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
     }
 
     private fun initializeHid() {
-        runCatching {
-            hid?.close()
-            hid = AndroidHidMouse(this)
-            touchLayer?.let(root::removeView)
-            touchLayer = TransparentTouchLayer(this, hid!!)
-            root.addView(touchLayer, touchLayerLayoutParams())
-        }.onFailure {
-            Log.e(TAG, "Bluetooth HID setup failed", it)
-            showStatus("AirPlay 待机中\n蓝牙 HID 初始化失败：${it.message}")
-        }
+        receiver?.initializeHid()
+        refreshTouchLayer()
+    }
+
+    private fun refreshTouchLayer() {
+        if (!::root.isInitialized) return
+        touchLayer?.let(root::removeView)
+        touchLayer = TransparentTouchLayer(this, receiver?.hidMousePort() ?: HidMousePort.NotConnected)
+        root.addView(touchLayer, touchLayerLayoutParams())
+        fitVideoToScreen()
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -214,7 +218,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
 
     override fun onDestroy() {
         receiver?.setListener(null)
-        hid?.close()
         super.onDestroy()
     }
 
