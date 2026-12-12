@@ -28,10 +28,27 @@ class AndroidHidMouse(context: Context) : HidMousePort, AutoCloseable {
         )
     }
 
+    private val appContext = context.applicationContext
     private val adapter = BluetoothAdapter.getDefaultAdapter()
+    private val preferences = appContext.getSharedPreferences("hid_connection", Context.MODE_PRIVATE)
     private val executor: Executor = Executors.newSingleThreadExecutor()
     @Volatile private var hid: BluetoothHidDevice? = null
     @Volatile private var host: BluetoothDevice? = null
+
+    private fun reconnectRememberedHost(service: BluetoothHidDevice) {
+        val address = preferences.getString("last_host_address", null) ?: run {
+            Log.w(TAG, "No remembered HID host; waiting for manual iPhone connection")
+            return
+        }
+        try {
+            val device = adapter?.getRemoteDevice(address) ?: return
+            host = device
+            val accepted = service.connect(device)
+            Log.i(TAG, "HID reconnect requested for $address: $accepted")
+        } catch (t: Throwable) {
+            Log.e(TAG, "Unable to reconnect remembered HID host $address", t)
+        }
+    }
     @Volatile var isRegistered: Boolean = false
         private set
     @Volatile var isConnected: Boolean = false
@@ -41,13 +58,21 @@ class AndroidHidMouse(context: Context) : HidMousePort, AutoCloseable {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
             isRegistered = registered
             Log.i(TAG, "HID registered=$registered")
-            if (pluggedDevice != null) host = pluggedDevice
+            if (pluggedDevice != null) {
+                host = pluggedDevice
+                preferences.edit().putString("last_host_address", pluggedDevice.address).apply()
+            } else if (registered) {
+                hid?.let(::reconnectRememberedHost)
+            }
         }
 
         override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
             host = if (state == BluetoothProfile.STATE_CONNECTED) device else host
             isConnected = state == BluetoothProfile.STATE_CONNECTED
-            Log.i(TAG, "HID connection state=$state")
+            if (isConnected) {
+                preferences.edit().putString("last_host_address", device.address).apply()
+            }
+            Log.i(TAG, "HID connection state=$state device=${device.address}")
         }
     }
 
@@ -60,7 +85,8 @@ class AndroidHidMouse(context: Context) : HidMousePort, AutoCloseable {
                 BluetoothHidDevice.SUBCLASS1_MOUSE, MOUSE_DESCRIPTOR
             )
             try {
-                hid?.registerApp(sdp, null, null, executor, callback)
+                val accepted = hid?.registerApp(sdp, null, null, executor, callback) ?: false
+                Log.i(TAG, "HID registerApp accepted=$accepted")
             } catch (security: SecurityException) {
                 Log.e(TAG, "Missing Bluetooth permission", security)
             }
@@ -93,7 +119,8 @@ class AndroidHidMouse(context: Context) : HidMousePort, AutoCloseable {
             y.coerceIn(-127, 127).toByte(), wheel.coerceIn(-127, 127).toByte()
         )
         try {
-            service.sendReport(device, REPORT_ID, report)
+            val accepted = service.sendReport(device, REPORT_ID, report)
+            if (!accepted) Log.w(TAG, "HID sendReport rejected")
         } catch (security: SecurityException) {
             Log.e(TAG, "HID sendReport permission failure", security)
         }
