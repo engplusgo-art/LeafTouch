@@ -18,9 +18,10 @@ import com.leaftouch.app.hid.HidMousePort
 import com.leaftouch.app.touch.TransparentTouchLayer
 import dev.aquiles.airplayandroidtv.*
 
-/** AirPlay video surface with a transparent touch overlay. */
+/** AirPlay video surface with aspect-fit scaling and a transparent touch overlay. */
 class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayCallback {
     private lateinit var root: FrameLayout
+    private lateinit var videoView: SurfaceView
     private lateinit var status: TextView
     private var decoder: AirPlayDecoder? = null
     private var audio: AirPlayAudioPlayer? = null
@@ -28,6 +29,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayCallback {
     private var hid: AndroidHidMouse? = null
     private var touchLayer: TransparentTouchLayer? = null
     private var started = false
+    private var videoWidth = 0
+    private var videoHeight = 0
     private val receiverName by lazy { "LeafTouch-" + Build.MODEL }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,9 +43,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayCallback {
             View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
 
         root = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
-        val video = SurfaceView(this)
-        video.holder.addCallback(this)
-        root.addView(video, FrameLayout.LayoutParams(-1, -1))
+        videoView = SurfaceView(this)
+        videoView.holder.addCallback(this)
+        root.addView(videoView, FrameLayout.LayoutParams(-1, -1))
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitVideoToScreen() }
 
         status = TextView(this).apply {
             text = "LeafTouch\n等待 iPhone AirPlay…"
@@ -56,6 +60,36 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayCallback {
         root.addView(touchLayer, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
         requestBluetoothPermissions()
+    }
+
+    /** Letterbox the decoded frame: preserve its aspect ratio and never stretch/crop it. */
+    private fun updateVideoSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        videoWidth = width
+        videoHeight = height
+        runOnUiThread { fitVideoToScreen() }
+    }
+
+    private fun fitVideoToScreen() {
+        if (!::root.isInitialized || !::videoView.isInitialized ||
+            videoWidth <= 0 || videoHeight <= 0) return
+        val availableWidth = root.width
+        val availableHeight = root.height
+        if (availableWidth <= 0 || availableHeight <= 0) return
+
+        val scale = minOf(
+            availableWidth.toFloat() / videoWidth,
+            availableHeight.toFloat() / videoHeight
+        )
+        val fittedWidth = (videoWidth * scale).toInt().coerceAtLeast(1)
+        val fittedHeight = (videoHeight * scale).toInt().coerceAtLeast(1)
+        val current = videoView.layoutParams as FrameLayout.LayoutParams
+        if (current.width != fittedWidth || current.height != fittedHeight ||
+            current.gravity != Gravity.CENTER) {
+            videoView.layoutParams = FrameLayout.LayoutParams(
+                fittedWidth, fittedHeight, Gravity.CENTER
+            )
+        }
     }
 
     private fun requestBluetoothPermissions() {
@@ -121,9 +155,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayCallback {
     }
 
     override fun onVideoData(data: ByteArray, isH265: Boolean, remoteNtpNs: Long) {
-        decoder?.onVideoData(data, isH265, remoteNtpNs)
+        decoder?.onVideoData(data, isH265, remoteNtpNs) { width, height ->
+            updateVideoSize(width, height)
+        }
     }
-    override fun onVideoSize(width: Int, height: Int) = Unit
+    override fun onVideoSize(width: Int, height: Int) = updateVideoSize(width, height)
     override fun onAudioFormat(compressionType: Int, samplesPerFrame: Int) {
         AvSync.reset()
         audio?.release()
