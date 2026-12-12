@@ -131,7 +131,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
             hid = AndroidHidMouse(this)
             touchLayer?.let(root::removeView)
             touchLayer = TransparentTouchLayer(this, hid!!)
-            root.addView(touchLayer, FrameLayout.LayoutParams(-1, -1))
+            root.addView(touchLayer, touchLayerLayoutParams())
         }.onFailure {
             Log.e(TAG, "Bluetooth HID setup failed", it)
             showStatus("AirPlay 待机中\n蓝牙 HID 初始化失败：${it.message}")
@@ -175,6 +175,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
         if (lp.width != w || lp.height != h || lp.gravity != Gravity.CENTER) {
             videoView.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
         }
+        touchLayer?.let { layer ->
+            val touchLp = layer.layoutParams as? FrameLayout.LayoutParams
+            if (touchLp == null || touchLp.width != w || touchLp.height != h || touchLp.gravity != Gravity.CENTER) {
+                layer.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
+            }
+        }
+    }
+
+    private fun touchLayerLayoutParams(): FrameLayout.LayoutParams {
+        val videoLp = videoView.layoutParams as? FrameLayout.LayoutParams
+        val width = videoLp?.width?.takeIf { it > 0 } ?: -1
+        val height = videoLp?.height?.takeIf { it > 0 } ?: -1
+        return FrameLayout.LayoutParams(width, height, Gravity.CENTER)
     }
 
     override fun onVideoData(data: ByteArray, isH265: Boolean, remoteNtpNs: Long) {
