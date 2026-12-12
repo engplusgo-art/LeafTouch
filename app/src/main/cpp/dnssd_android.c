@@ -1,0 +1,21 @@
+/* Android mDNS shim. Service publication is provided by the Kotlin JmDNS layer. */
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <assert.h>
+#include "dnssd.h"
+#include "dnssdint.h"
+#include "global.h"
+#include "utils.h"
+#define MAX_TXT_SIZE 1024
+struct dnssd_s { char *name; int name_len; char *hw_addr; int hw_addr_len; char *pk; uint32_t features1,features2; unsigned char pin_pw; char raop_txt[MAX_TXT_SIZE]; int raop_txt_len; char airplay_txt[MAX_TXT_SIZE]; int airplay_txt_len; };
+static int txt_append(char *buf,int *len,int max,const char *key,const char *value){int k=(int)strlen(key),v=(int)strlen(value),n=k+1+v;if(*len+1+n>max)return -1;buf[(*len)++]=(char)n;memcpy(buf+*len,key,k);*len+=k;buf[(*len)++]='=';memcpy(buf+*len,value,v);*len+=v;return 0;}
+dnssd_t *dnssd_init(const char *name,int name_len,const char *hw,int hw_len,int *error,unsigned char pin){if(error)*error=DNSSD_ERROR_NOERROR;dnssd_t*d=calloc(1,sizeof(*d));if(!d){if(error)*error=DNSSD_ERROR_OUTOFMEM;return NULL;}d->pin_pw=pin;char*end=NULL;unsigned long f=strtoul(FEATURES_1,&end,16);d->features1=(uint32_t)f;f=strtoul(FEATURES_2,&end,16);d->features2=(uint32_t)f;d->name=calloc(1,name_len+1);d->hw_addr=calloc(1,hw_len);if(!d->name||!d->hw_addr){dnssd_destroy(d);if(error)*error=DNSSD_ERROR_OUTOFMEM;return NULL;}memcpy(d->name,name,name_len);d->name_len=name_len;memcpy(d->hw_addr,hw,hw_len);d->hw_addr_len=hw_len;return d;}
+int dnssd_register_raop(dnssd_t*d,unsigned short p){(void)p;assert(d);char f[22];snprintf(f,sizeof(f),"0x%X,0x%X",d->features1,d->features2);int*l=&d->raop_txt_len;*l=0;txt_append(d->raop_txt,l,MAX_TXT_SIZE,"txtvers",RAOP_TXTVERS);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"ch",RAOP_CH);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"cn",RAOP_CN);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"da",RAOP_DA);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"et",RAOP_ET);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"vv",RAOP_VV);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"ft",f);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"am",GLOBAL_MODEL);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"md",RAOP_MD);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"rhd",RAOP_RHD);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"pw",d->pin_pw?"true":"false");txt_append(d->raop_txt,l,MAX_TXT_SIZE,"sf",RAOP_SF);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"sr",RAOP_SR);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"ss",RAOP_SS);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"sv",RAOP_SV);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"tp",RAOP_TP);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"vs",RAOP_VS);txt_append(d->raop_txt,l,MAX_TXT_SIZE,"vn",RAOP_VN);return 0;}
+int dnssd_register_airplay(dnssd_t*d,unsigned short p){(void)p;assert(d);char id[3*MAX_HWADDR_LEN],f[22];if(utils_hwaddr_airplay(id,sizeof(id),d->hw_addr,d->hw_addr_len)<0)return -1;snprintf(f,sizeof(f),"0x%X,0x%X",d->features1,d->features2);int*l=&d->airplay_txt_len;*l=0;txt_append(d->airplay_txt,l,MAX_TXT_SIZE,"deviceid",id);txt_append(d->airplay_txt,l,MAX_TXT_SIZE,"features",f);txt_append(d->airplay_txt,l,MAX_TXT_SIZE,"flags",AIRPLAY_FLAGS);txt_append(d->airplay_txt,l,MAX_TXT_SIZE,"model",GLOBAL_MODEL);txt_append(d->airplay_txt,l,MAX_TXT_SIZE,"pi",AIRPLAY_PI);txt_append(d->airplay_txt,l,MAX_TXT_SIZE,"srcvers",AIRPLAY_SRCVERS);txt_append(d->airplay_txt,l,MAX_TXT_SIZE,"vv",AIRPLAY_VV);txt_append(d->airplay_txt,l,MAX_TXT_SIZE,"pw",d->pin_pw?"true":"false");return 0;}
+void dnssd_unregister_raop(dnssd_t*d){(void)d;} void dnssd_unregister_airplay(dnssd_t*d){(void)d;}
+const char*dnssd_get_raop_txt(dnssd_t*d,int*l){*l=d->raop_txt_len;return d->raop_txt;} const char*dnssd_get_airplay_txt(dnssd_t*d,int*l){*l=d->airplay_txt_len;return d->airplay_txt;} const char*dnssd_get_name(dnssd_t*d,int*l){*l=d->name_len;return d->name;} const char*dnssd_get_hw_addr(dnssd_t*d,int*l){*l=d->hw_addr_len;return d->hw_addr;}
+uint64_t dnssd_get_airplay_features(dnssd_t*d){return ((uint64_t)d->features2<<32)|d->features1;} void dnssd_set_pk(dnssd_t*d,char*p){d->pk=p;}
+void dnssd_set_airplay_features(dnssd_t*d,int bit,int val){if(bit<0||bit>63||val<0||val>1)return;uint32_t mask=1u<<(bit%32);uint32_t*f=bit>=32?&d->features2:&d->features1;if(val)*f|=mask;else *f&=~mask;}
+void dnssd_destroy(dnssd_t*d){if(d){free(d->name);free(d->hw_addr);free(d);}}
