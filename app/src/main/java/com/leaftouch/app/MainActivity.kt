@@ -186,7 +186,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
     }
     override fun onDisconnected() {
         decoder?.release()
-        decoder = null
+        decoder = videoSurface?.takeIf { it.isValid }?.let { AirPlayDecoder(it) }
         runOnUiThread { showStatus("LeafTouch\n等待 iPhone AirPlay…") }
     }
     override fun onReceiverError(message: String) {
