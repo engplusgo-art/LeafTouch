@@ -180,7 +180,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayCallback {
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        stopReceiver()
+        // The Activity's SurfaceView can be destroyed when the app is backgrounded.
+        // Keep the AirPlay socket and mDNS advertisement alive so the iPhone session
+        // is not torn down; video frames are simply ignored until a new Surface exists.
         decoder?.release()
         decoder = null
     }
