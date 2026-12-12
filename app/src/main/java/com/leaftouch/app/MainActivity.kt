@@ -2,9 +2,14 @@ package com.leaftouch.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.util.Log
 import android.view.Gravity
 import android.view.SurfaceHolder
@@ -16,22 +21,33 @@ import android.widget.TextView
 import com.leaftouch.app.hid.AndroidHidMouse
 import com.leaftouch.app.hid.HidMousePort
 import com.leaftouch.app.touch.TransparentTouchLayer
-import dev.aquiles.airplayandroidtv.*
+import dev.aquiles.airplayandroidtv.AirPlayDecoder
 
-/** AirPlay video surface with aspect-fit scaling and a transparent touch overlay. */
-class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayCallback {
+/** UI and Surface owner. AirPlay networking lives in AirPlayReceiverService. */
+class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.Listener {
     private lateinit var root: FrameLayout
     private lateinit var videoView: SurfaceView
     private lateinit var status: TextView
     private var decoder: AirPlayDecoder? = null
-    private var audio: AirPlayAudioPlayer? = null
-    private var nsd: AirPlayNsdService? = null
     private var hid: AndroidHidMouse? = null
     private var touchLayer: TransparentTouchLayer? = null
-    private var started = false
+    private var receiver: AirPlayReceiverService? = null
+    private var bound = false
     private var videoWidth = 0
     private var videoHeight = 0
-    private val receiverName by lazy { "LeafTouch-" + Build.MODEL }
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            receiver = (binder as? AirPlayReceiverService.LocalBinder)?.service()
+            receiver?.setListener(this@MainActivity)
+            status.text = "LeafTouch\n等待 iPhone AirPlay…"
+        }
+        override fun onServiceDisconnected(name: ComponentName?) {
+            receiver?.setListener(null)
+            receiver = null
+            runOnUiThread { showStatus("AirPlay 服务暂时断开") }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,9 +63,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayCallback {
         videoView.holder.addCallback(this)
         root.addView(videoView, FrameLayout.LayoutParams(-1, -1))
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitVideoToScreen() }
-
         status = TextView(this).apply {
-            text = "LeafTouch\n等待 iPhone AirPlay…"
+            text = "LeafTouch\n正在启动 AirPlay 接收服务…"
             setTextColor(0xFFFFFFFF.toInt())
             textSize = 18f
             gravity = Gravity.CENTER
@@ -59,37 +74,35 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayCallback {
         touchLayer = TransparentTouchLayer(this, HidMousePort.NotConnected)
         root.addView(touchLayer, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
+
+        startReceiverService()
         requestBluetoothPermissions()
     }
 
-    /** Letterbox the decoded frame: preserve its aspect ratio and never stretch/crop it. */
-    private fun updateVideoSize(width: Int, height: Int) {
-        if (width <= 0 || height <= 0) return
-        videoWidth = width
-        videoHeight = height
-        runOnUiThread { fitVideoToScreen() }
+    private fun startReceiverService() {
+        val intent = Intent(this, AirPlayReceiverService::class.java)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
+            else startService(intent)
+        } catch (t: Throwable) {
+            showStatus("无法启动后台接收服务：${t.message}")
+            Log.e(TAG, "startForegroundService failed", t)
+        }
     }
 
-    private fun fitVideoToScreen() {
-        if (!::root.isInitialized || !::videoView.isInitialized ||
-            videoWidth <= 0 || videoHeight <= 0) return
-        val availableWidth = root.width
-        val availableHeight = root.height
-        if (availableWidth <= 0 || availableHeight <= 0) return
+    override fun onStart() {
+        super.onStart()
+        bound = bindService(Intent(this, AirPlayReceiverService::class.java), serviceConnection, Context.BIND_AUTO_CREATE)
+    }
 
-        val scale = minOf(
-            availableWidth.toFloat() / videoWidth,
-            availableHeight.toFloat() / videoHeight
-        )
-        val fittedWidth = (videoWidth * scale).toInt().coerceAtLeast(1)
-        val fittedHeight = (videoHeight * scale).toInt().coerceAtLeast(1)
-        val current = videoView.layoutParams as FrameLayout.LayoutParams
-        if (current.width != fittedWidth || current.height != fittedHeight ||
-            current.gravity != Gravity.CENTER) {
-            videoView.layoutParams = FrameLayout.LayoutParams(
-                fittedWidth, fittedHeight, Gravity.CENTER
-            )
+    override fun onStop() {
+        receiver?.setListener(null)
+        if (bound) {
+            runCatching { unbindService(serviceConnection) }
+            bound = false
         }
+        receiver = null
+        super.onStop()
     }
 
     private fun requestBluetoothPermissions() {
@@ -119,77 +132,67 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayCallback {
             root.addView(touchLayer, FrameLayout.LayoutParams(-1, -1))
         }.onFailure {
             Log.e(TAG, "Bluetooth HID setup failed", it)
-            status.text = "AirPlay 待机中\n蓝牙 HID 初始化失败：${it.message}"
+            showStatus("AirPlay 待机中\n蓝牙 HID 初始化失败：${it.message}")
         }
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        decoder?.release()
         decoder = AirPlayDecoder(holder.surface)
-        startReceiver()
-    }
-
-    private fun startReceiver() {
-        if (started) return
-        try {
-            val mac = DeviceIdentity.resolveHardwareAddress(this)
-            val metrics = resources.displayMetrics
-            val ok = AirPlayBridge.nativeStart(7000, receiverName, mac, metrics.widthPixels, metrics.heightPixels, this)
-            if (!ok) {
-                status.text = "AirPlay 启动失败，请检查网络"
-                return
-            }
-            nsd = AirPlayNsdService(this, receiverName, mac, AirPlayBridge.nativeGetPort()).also { it.register() }
-            started = true
-        } catch (e: Throwable) {
-            Log.e(TAG, "AirPlay startup failed", e)
-            status.text = "AirPlay 启动失败：${e.message}"
-        }
-    }
-
-    private fun stopReceiver() {
-        if (!started) return
-        runCatching { nsd?.unregister() }
-        nsd = null
-        runCatching { AirPlayBridge.nativeStop() }
-        started = false
-    }
-
-    override fun onVideoData(data: ByteArray, isH265: Boolean, remoteNtpNs: Long) {
-        decoder?.onVideoData(data, isH265, remoteNtpNs) { width, height ->
-            updateVideoSize(width, height)
-        }
-    }
-    override fun onVideoSize(width: Int, height: Int) = updateVideoSize(width, height)
-    override fun onAudioFormat(compressionType: Int, samplesPerFrame: Int) {
-        AvSync.reset()
-        audio?.release()
-        audio = AirPlayAudioPlayer().also { it.configure(compressionType, samplesPerFrame) }
-    }
-    override fun onAudioData(data: ByteArray, remoteNtpNs: Long) { audio?.process(data, remoteNtpNs) }
-    override fun onAudioFlush() { audio?.flush() }
-    override fun onConnected() { runOnUiThread { status.visibility = View.GONE } }
-    override fun onDisconnected() {
-        AvSync.reset()
-        audio?.release()
-        audio = null
-        runOnUiThread {
-            status.text = "LeafTouch\n等待 iPhone AirPlay…"
-            status.visibility = View.VISIBLE
-        }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        // The Activity's SurfaceView can be destroyed when the app is backgrounded.
-        // Keep the AirPlay socket and mDNS advertisement alive so the iPhone session
-        // is not torn down; video frames are simply ignored until a new Surface exists.
         decoder?.release()
         decoder = null
     }
 
+    private fun updateVideoSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        videoWidth = width
+        videoHeight = height
+        runOnUiThread { fitVideoToScreen() }
+    }
+
+    private fun fitVideoToScreen() {
+        if (!::root.isInitialized || videoWidth <= 0 || videoHeight <= 0) return
+        val aw = root.width
+        val ah = root.height
+        if (aw <= 0 || ah <= 0) return
+        val scale = minOf(aw.toFloat() / videoWidth, ah.toFloat() / videoHeight)
+        val w = (videoWidth * scale).toInt().coerceAtLeast(1)
+        val h = (videoHeight * scale).toInt().coerceAtLeast(1)
+        val lp = videoView.layoutParams as FrameLayout.LayoutParams
+        if (lp.width != w || lp.height != h || lp.gravity != Gravity.CENTER) {
+            videoView.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
+        }
+    }
+
+    override fun onVideoData(data: ByteArray, isH265: Boolean, remoteNtpNs: Long) {
+        decoder?.onVideoData(data, isH265, remoteNtpNs) { w, h -> updateVideoSize(w, h) }
+    }
+    override fun onVideoSize(width: Int, height: Int) = updateVideoSize(width, height)
+    override fun onConnected() {
+        runOnUiThread { status.visibility = View.GONE }
+    }
+    override fun onDisconnected() {
+        decoder?.release()
+        decoder = null
+        runOnUiThread { showStatus("LeafTouch\n等待 iPhone AirPlay…") }
+    }
+    override fun onReceiverError(message: String) {
+        runOnUiThread { showStatus(message) }
+    }
+
+    private fun showStatus(message: String) {
+        if (!::status.isInitialized) return
+        status.text = message
+        status.visibility = View.VISIBLE
+    }
+
     override fun onDestroy() {
-        stopReceiver()
-        audio?.release()
+        receiver?.setListener(null)
         hid?.close()
         super.onDestroy()
     }
