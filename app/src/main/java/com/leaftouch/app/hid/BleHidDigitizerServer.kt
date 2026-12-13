@@ -96,6 +96,11 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
             status("MTU 协商结果：" + mtu)
         }
+        override fun onNotificationSent(device: BluetoothDevice, statusCode: Int) {
+            status("HID 通知发送完成回调：status=" + statusCode +
+                (if (statusCode == BluetoothGatt.GATT_SUCCESS) "(GATT_SUCCESS)" else "(FAILED)") +
+                "；device=" + device.address)
+        }
         override fun onDescriptorReadRequest(
             device: BluetoothDevice, requestId: Int, offset: Int, descriptor: BluetoothGattDescriptor
         ) {
@@ -231,9 +236,13 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
             reportsAttempted++
             try {
                 val device = adapter?.getRemoteDevice(address) ?: continue
-                val ok = if (Build.VERSION.SDK_INT >= 33)
-                    server?.notifyCharacteristicChanged(device, characteristic, false) == true
-                else {
+                // API 33+ accepts an immutable value per notification. Avoid mutating the
+                // shared characteristic while multiple touch reports are queued.
+                val ok = if (Build.VERSION.SDK_INT >= 33) {
+                    server?.notifyCharacteristicChanged(device, characteristic, false, payload.copyOf()) ==
+                        BluetoothStatusCodes.SUCCESS
+                } else {
+                    characteristic.value = payload.copyOf()
                     @Suppress("DEPRECATION")
                     server?.notifyCharacteristicChanged(device, characteristic, false) == true
                 }
