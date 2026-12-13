@@ -19,7 +19,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
-import com.leaftouch.app.hid.BlePeripheralProbe
+import com.leaftouch.app.hid.BleHidDigitizerServer
 import com.leaftouch.app.hid.HidMousePort
 import com.leaftouch.app.touch.TransparentTouchLayer
 import dev.aquiles.airplayandroidtv.AirPlayDecoder
@@ -36,7 +36,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
     private var bound = false
     private var videoWidth = 0
     private var videoHeight = 0
-    private var bleProbe: BlePeripheralProbe? = null
+    private var bleHid: BleHidDigitizerServer? = null
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -144,9 +144,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
 
     /** Runs only on the isolated experiment branch; does not alter Classic HID mouse reports. */
     private fun startBleProbe() {
-        if (bleProbe != null) return
-        bleProbe = BlePeripheralProbe(this) { message ->
-            runOnUiThread { showStatus("LeafTouch BLE 探测\\n$message") }
+        if (bleHid != null) return
+        bleHid = BleHidDigitizerServer(this) { message ->
+            runOnUiThread { showStatus("LeafTouch BLE HID\\n$message") }
         }.also { it.start() }
     }
 
@@ -234,8 +234,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
 
     override fun onDestroy() {
         receiver?.setListener(null)
-        bleProbe?.close()
-        bleProbe = null
+        bleHid?.close()
+        bleHid = null
         super.onDestroy()
     }
 
