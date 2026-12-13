@@ -42,9 +42,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             receiver = (binder as? AirPlayReceiverService.LocalBinder)?.service()
             receiver?.setListener(this@MainActivity)
-            if (hasBluetoothPermissions()) receiver?.initializeHid()
-            refreshTouchLayer()
             status.text = "LeafTouch\n等待 iPhone AirPlay…"
+            if (hasBluetoothPermissions()) {
+                receiver?.initializeHid()
+                startBleProbe()
+            }
+            refreshTouchLayer()
         }
         override fun onServiceDisconnected(name: ComponentName?) {
             receiver?.setListener(null)
