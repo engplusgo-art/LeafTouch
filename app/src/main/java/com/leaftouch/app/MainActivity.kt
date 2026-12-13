@@ -79,7 +79,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
             setBackgroundColor(0x66000000)
         }
         root.addView(status, FrameLayout.LayoutParams(-1, -1))
-        touchLayer = TransparentTouchLayer(this, HidMousePort.NotConnected)
+        touchLayer = TransparentTouchLayer(this, HidMousePort.NotConnected, bleHid)
         root.addView(touchLayer, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
@@ -135,6 +135,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
             grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
             initializeHid()
             startBleProbe()
+            refreshTouchLayer()
         }
     }
 
@@ -159,7 +160,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
     private fun refreshTouchLayer() {
         if (!::root.isInitialized) return
         touchLayer?.let(root::removeView)
-        touchLayer = TransparentTouchLayer(this, receiver?.hidMousePort() ?: HidMousePort.NotConnected)
+        touchLayer = TransparentTouchLayer(this, receiver?.hidMousePort() ?: HidMousePort.NotConnected, bleHid)
         root.addView(touchLayer, touchLayerLayoutParams())
         fitVideoToScreen()
     }
