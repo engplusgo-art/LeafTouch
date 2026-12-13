@@ -113,7 +113,9 @@ class TransparentTouchLayer(
         indices.forEachIndexed { slot, pointerIndex ->
             val base = slot * 6
             payload[base] = 0x03 // Tip Switch + In Range
-            payload[base + 1] = event.getPointerId(pointerIndex).toByte()
+            // Report Map declares Contact Identifier logical range 0..2.
+            // Use stable per-report slot IDs (0/1), not Android's arbitrary pointer IDs.
+            payload[base + 1] = slot.toByte()
             val maxX = (width - 1).coerceAtLeast(1).toFloat()
             val maxY = (height - 1).coerceAtLeast(1).toFloat()
             val x = ((event.getX(pointerIndex) / maxX) * 32767f).roundToInt().coerceIn(0, 32767)
