@@ -37,6 +37,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
     private var videoWidth = 0
     private var videoHeight = 0
     private var bleHid: BleHidDigitizerServer? = null
+    private val bleStatusLines = ArrayList<String>()
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -145,8 +146,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
     /** Runs only on the isolated experiment branch; does not alter Classic HID mouse reports. */
     private fun startBleProbe() {
         if (bleHid != null) return
+        bleStatusLines.clear()
         bleHid = BleHidDigitizerServer(this) { message ->
-            runOnUiThread { showStatus("LeafTouch BLE HID\\n$message") }
+            runOnUiThread {
+                if (bleStatusLines.size >= 9) bleStatusLines.removeAt(0)
+                bleStatusLines.add(message)
+                showStatus("LeafTouch BLE HID\n" + bleStatusLines.joinToString("\n"))
+            }
         }.also { it.start() }
     }
 
