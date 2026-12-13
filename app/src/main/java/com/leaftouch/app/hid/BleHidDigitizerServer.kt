@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.ParcelUuid
+import android.os.SystemClock
 import android.util.Log
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -54,19 +55,54 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
     private val advCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settings: AdvertiseSettings) {
             advertising = true
-            status("BLE HID 广播成功；标准 HID 服务 0x1812 已就绪。")
+            status("广播回调成功：connectable=true，timeout=0（持续广播）")
+            status("HID 0x1812、电池 0x180F、设备信息 0x180A 已完成注册")
         }
-        override fun onStartFailure(errorCode: Int) { status("BLE HID 广播失败，错误码=" + errorCode) }
+        override fun onStartFailure(errorCode: Int) {
+            advertising = false
+            status("广播失败：errorCode=" + errorCode)
+        }
     }
 
     private val callback = object : BluetoothGattServerCallback() {
         override fun onServiceAdded(statusCode: Int, service: BluetoothGattService) {
-            if (statusCode != BluetoothGatt.GATT_SUCCESS) status("GATT 服务添加失败：" + service.uuid + " status=" + statusCode)
-            else addNextService()
+            val result = if (statusCode == BluetoothGatt.GATT_SUCCESS) "SUCCESS" else "FAILED"
+            status("GATT 服务添加 " + result + "：uuid=" + service.uuid + " status=" + statusCode)
+            if (statusCode == BluetoothGatt.GATT_SUCCESS) addNextService()
+            else status("停止后续服务注册；未启动广播")
         }
         override fun onConnectionStateChange(device: BluetoothDevice, statusCode: Int, newState: Int) {
             if (newState != BluetoothProfile.STATE_CONNECTED) subscribers.remove(device.address)
-            status("BLE HID 客户端连接：status=" + statusCode + " state=" + newState)
+            val stateName = when (newState) {
+                BluetoothProfile.STATE_CONNECTED -> "CONNECTED"
+                BluetoothProfile.STATE_CONNECTING -> "CONNECTING"
+                BluetoothProfile.STATE_DISCONNECTING -> "DISCONNECTING"
+                BluetoothProfile.STATE_DISCONNECTED -> "DISCONNECTED"
+                else -> "UNKNOWN"
+            }
+            val statusName = when (statusCode) {
+                BluetoothGatt.GATT_SUCCESS -> "GATT_SUCCESS"
+                8 -> "GATT_CONN_TIMEOUT"
+                19 -> "GATT_CONN_TERMINATE_PEER_USER"
+                22 -> "GATT_CONN_TERMINATE_LOCAL_HOST"
+                34 -> "GATT_CONN_LMP_TIMEOUT"
+                62 -> "GATT_CONN_FAIL_ESTABLISH"
+                else -> "GATT_STATUS_" + statusCode
+            }
+            status("连接回调：" + stateName + "；status=" + statusCode + "(" + statusName + ")")
+        }
+        override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+            status("MTU 协商结果：" + mtu)
+        }
+        override fun onDescriptorReadRequest(
+            device: BluetoothDevice, requestId: Int, offset: Int, descriptor: BluetoothGattDescriptor
+        ) {
+            val value = descriptor.value ?: byteArrayOf()
+            val valid = offset in 0..value.size
+            status("描述符读取：" + descriptor.uuid + "，属性=" + descriptor.characteristic?.uuid + "，offset=" + offset)
+            respond(device, requestId,
+                if (valid) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_INVALID_OFFSET,
+                offset, if (valid) value.copyOfRange(offset, value.size) else byteArrayOf())
         }
         override fun onDescriptorWriteRequest(
             device: BluetoothDevice, requestId: Int, descriptor: BluetoothGattDescriptor,
@@ -77,8 +113,11 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
                 if (value.contentEquals(byteArrayOf(1,0))) subscribers.add(device.address)
                 else subscribers.remove(device.address)
                 descriptor.value = value
-                status("iPhone HID 报告通知订阅=" + value.contentEquals(byteArrayOf(1,0)))
-            } else result = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
+                status("HID Report CCCD 写入：" + value.joinToString { "%02X".format(it) } + "；已订阅=" + (device.address in subscribers))
+            } else {
+                result = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
+                status("收到不支持的描述符写入：" + descriptor.uuid)
+            }
             if (responseNeeded) respond(device, requestId, result, offset, value)
         }
         override fun onCharacteristicReadRequest(
@@ -86,6 +125,7 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
         ) {
             val value = characteristic.value ?: byteArrayOf()
             val valid = offset in 0..value.size
+            status("特征读取：" + characteristic.uuid + "，offset=" + offset + "，长度=" + value.size)
             respond(device, requestId, if (valid) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_INVALID_OFFSET,
                 offset, if (valid) value.copyOfRange(offset, value.size) else byteArrayOf())
         }
@@ -93,6 +133,7 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
             device: BluetoothDevice, requestId: Int, characteristic: BluetoothGattCharacteristic,
             preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray
         ) {
+            status("特征写入：" + characteristic.uuid + "，长度=" + value.size + "，responseNeeded=" + responseNeeded)
             val result = when (characteristic.uuid) {
                 CONTROL -> { status("iPhone 写入 HID Control Point"); BluetoothGatt.GATT_SUCCESS }
                 PROTOCOL -> {
@@ -117,7 +158,7 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
             server = manager.openGattServer(app, callback)
             if (server == null) { status("openGattServer 返回 null"); return }
             services = ArrayDeque(makeServices())
-            status("正在注册 HID 0x1812、电池 0x180F、设备信息 0x180A…")
+            status("开始注册 HID 0x1812、电池 0x180F、设备信息 0x180A")
             addNextService()
         } catch (e: SecurityException) {
             status("BLE 权限不足：" + e.message)
@@ -163,7 +204,9 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
     private fun addNextService() {
         val next = services.removeFirstOrNull()
         if (next == null) { startAdvertising(); return }
-        if (server?.addService(next) != true) status("系统未接受 GATT 服务：" + next.uuid)
+        val accepted = server?.addService(next) == true
+        status("提交 GATT 服务注册：" + next.uuid + "；accepted=" + accepted)
+        if (!accepted) status("系统未接受 GATT 服务：" + next.uuid)
     }
 
     private fun startAdvertising() {
@@ -201,7 +244,12 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
         try { server?.sendResponse(device, id, result, offset, value) }
         catch (e: SecurityException) { Log.e(TAG, "GATT response permission failure", e) }
     }
-    private fun status(message: String) { Log.i(TAG, message); onStatus(message) }
+    private fun status(message: String) {
+        val elapsed = SystemClock.elapsedRealtime() / 1000
+        val line = "t+" + elapsed + "s " + message
+        Log.i(TAG, line)
+        onStatus(line)
+    }
 
     override fun close() {
         try {
