@@ -51,6 +51,8 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
     private var services = ArrayDeque<BluetoothGattService>()
     private var reportChar: BluetoothGattCharacteristic? = null
     private val subscribers = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var reportsAttempted = 0L
+    @Volatile private var reportsAccepted = 0L
 
     private val advCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settings: AdvertiseSettings) {
@@ -226,6 +228,7 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
         characteristic.value = payload
         var sent = false
         for (address in subscribers.toList()) {
+            reportsAttempted++
             try {
                 val device = adapter?.getRemoteDevice(address) ?: continue
                 val ok = if (Build.VERSION.SDK_INT >= 33)
@@ -234,8 +237,18 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
                     @Suppress("DEPRECATION")
                     server?.notifyCharacteristicChanged(device, characteristic, false) == true
                 }
+                if (ok) reportsAccepted++
                 sent = sent || ok
-            } catch (t: Throwable) { Log.w(TAG, "HID notification failed", t) }
+            } catch (t: Throwable) {
+                Log.w(TAG, "HID notification failed", t)
+                status("Digitizer 通知异常：" + t.javaClass.simpleName + ": " + t.message)
+            }
+        }
+        if (reportsAttempted == 1L || reportsAttempted % 20L == 0L || !sent) {
+            status("Digitizer 报告发送：attempt=" + reportsAttempted +
+                " accepted=" + reportsAccepted + " subscribers=" + subscribers.size +
+                " payload=" + payload.joinToString(" ") { "%02X".format(it) } +
+                " acceptedNow=" + sent)
         }
         return sent
     }
