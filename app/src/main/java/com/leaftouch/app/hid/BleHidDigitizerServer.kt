@@ -38,7 +38,8 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
             0x75,0x01,0x95.toByte(),0x02,0x81.toByte(),0x02,0x75,0x06,0x95.toByte(),0x01,0x81.toByte(),0x03,
             0x09,0x51,0x15,0x00,0x25,0x02,0x75,0x08,0x95.toByte(),0x01,0x81.toByte(),0x02,
             0x05,0x01,0x09,0x30,0x09,0x31,0x16,0x00,0x00,0x26,0xFF.toByte(),0x7F,0x75,0x10,0x95.toByte(),0x02,0x81.toByte(),0x02,0xC0.toByte(),
-            0x05,0x0D,0x09,0x54,0x15,0x00,0x25,0x02,0x75,0x08,0x95.toByte(),0x01,0x81.toByte(),0x02,0xC0.toByte()
+            0x05,0x0D,0x09,0x54,0x15,0x00,0x25,0x02,0x75,0x08,0x95.toByte(),0x01,0x81.toByte(),0x02,
+            0x85.toByte(),0x02,0x09,0x55,0x15,0x02,0x25,0x02,0x75,0x08,0x95.toByte(),0x01,0xB1.toByte(),0x02,0xC0.toByte()
         )
     }
 
@@ -50,6 +51,7 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
     private var advertising = false
     private var services = ArrayDeque<BluetoothGattService>()
     private var reportChar: BluetoothGattCharacteristic? = null
+    private var reportFeatureChar: BluetoothGattCharacteristic? = null
     private val subscribers = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var reportsAttempted = 0L
     @Volatile private var reportsAccepted = 0L
@@ -149,7 +151,16 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
                     status(if (value.firstOrNull()?.toInt() == 0) "iPhone 请求 Boot Protocol" else "iPhone 使用 Report Protocol")
                     BluetoothGatt.GATT_SUCCESS
                 }
-                else -> BluetoothGatt.GATT_WRITE_NOT_PERMITTED
+                else -> if (characteristic === reportFeatureChar) {
+                    if (value.contentEquals(byteArrayOf(2))) {
+                        characteristic.value = value.copyOf()
+                        status("iPhone 写入 Contact Count Maximum Feature：2")
+                        BluetoothGatt.GATT_SUCCESS
+                    } else {
+                        status("拒绝无效 Contact Count Maximum：" + value.joinToString { "%02X".format(it) })
+                        BluetoothGatt.GATT_FAILURE
+                    }
+                } else BluetoothGatt.GATT_WRITE_NOT_PERMITTED
             }
             if (responseNeeded) respond(device, requestId, result, offset, value)
         }
@@ -191,6 +202,14 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
             value = byteArrayOf(1,1)
         })
         hid.addCharacteristic(input); reportChar = input
+        val feature = BluetoothGattCharacteristic(REPORT,
+            BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_WRITE,
+            BluetoothGattCharacteristic.PERMISSION_READ or BluetoothGattCharacteristic.PERMISSION_WRITE)
+        feature.value = byteArrayOf(2)
+        feature.addDescriptor(BluetoothGattDescriptor(REPORT_REF, BluetoothGattDescriptor.PERMISSION_READ).apply {
+            value = byteArrayOf(2,3) // Report ID 2, Feature report
+        })
+        hid.addCharacteristic(feature); reportFeatureChar = feature
         hid.addCharacteristic(BluetoothGattCharacteristic(PROTOCOL,
             BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
             BluetoothGattCharacteristic.PERMISSION_READ or BluetoothGattCharacteristic.PERMISSION_WRITE).apply {
