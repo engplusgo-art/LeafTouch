@@ -20,7 +20,6 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
 import com.leaftouch.app.hid.BleHidDigitizerServer
-import com.leaftouch.app.hid.HidMousePort
 import com.leaftouch.app.touch.TransparentTouchLayer
 import dev.aquiles.airplayandroidtv.AirPlayDecoder
 
@@ -45,7 +44,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
             receiver?.setListener(this@MainActivity)
             status.text = "LeafTouch\n等待 iPhone AirPlay…"
             if (hasBluetoothPermissions()) {
-                receiver?.initializeHid()
                 startBleProbe()
             }
             refreshTouchLayer()
@@ -79,7 +77,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
             setBackgroundColor(0x66000000)
         }
         root.addView(status, FrameLayout.LayoutParams(-1, -1))
-        touchLayer = TransparentTouchLayer(this, HidMousePort.NotConnected, bleHid)
+        touchLayer = TransparentTouchLayer(this, bleHid)
         root.addView(touchLayer, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
@@ -126,25 +124,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
                 return
             }
         }
-        initializeHid()
+        startBleProbe()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_BT && grantResults.isNotEmpty() &&
             grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
-            initializeHid()
             startBleProbe()
             refreshTouchLayer()
         }
     }
 
-    private fun initializeHid() {
-        receiver?.initializeHid()
-        refreshTouchLayer()
-    }
-
-    /** Runs only on the isolated experiment branch; does not alter Classic HID mouse reports. */
+    /** Starts the only input transport: BLE HID Digitizer. */
     private fun startBleProbe() {
         if (bleHid != null) return
         bleStatusLines.clear()
@@ -160,7 +152,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, AirPlayReceiverService.
     private fun refreshTouchLayer() {
         if (!::root.isInitialized) return
         touchLayer?.let(root::removeView)
-        touchLayer = TransparentTouchLayer(this, receiver?.hidMousePort() ?: HidMousePort.NotConnected, bleHid)
+        touchLayer = TransparentTouchLayer(this, bleHid)
         root.addView(touchLayer, touchLayerLayoutParams())
         fitVideoToScreen()
     }
