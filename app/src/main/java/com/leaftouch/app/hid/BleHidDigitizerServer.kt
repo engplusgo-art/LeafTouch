@@ -11,7 +11,7 @@ import android.util.Log
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-/** Experimental standard HOGP server. Touch reports stay released until the input bridge is added. */
+/** Experimental standard HOGP server. Touch reports are supplied by TransparentTouchLayer. */
 class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> Unit) : AutoCloseable {
     companion object {
         private const val TAG = "LeafTouchBLEHID"
@@ -244,6 +244,11 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
             advertiser?.startAdvertising(settings, data, advCallback)
         } catch (e: SecurityException) { status("HID 广播权限不足：" + e.message) }
         catch (t: Throwable) { Log.e(TAG, "advertise failed", t); status("HID 广播异常：" + t.message) }
+    }
+
+    /** Emits throttled diagnostics from the Android touch surface. */
+    fun noteTouchInput(message: String) {
+        status("触摸层：" + message)
     }
 
     /** Sends the 13-byte input payload without the Report ID. */
