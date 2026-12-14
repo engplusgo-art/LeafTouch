@@ -56,6 +56,7 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
     @Volatile private var reportsAttempted = 0L
     @Volatile private var reportsAccepted = 0L
     @Volatile private var reportsWithoutSubscriber = 0L
+    @Volatile private var notificationsCompleted = 0L
 
     private val advCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settings: AdvertiseSettings) {
@@ -100,9 +101,15 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
             status("MTU 协商结果：" + mtu)
         }
         override fun onNotificationSent(device: BluetoothDevice, statusCode: Int) {
-            status("HID 通知发送完成回调：status=" + statusCode +
-                (if (statusCode == BluetoothGatt.GATT_SUCCESS) "(GATT_SUCCESS)" else "(FAILED)") +
-                "；device=" + device.address)
+            notificationsCompleted++
+            // Avoid flooding the single-line status view and hiding DOWN/MOVE/UP diagnostics.
+            if (statusCode != BluetoothGatt.GATT_SUCCESS || notificationsCompleted == 1L ||
+                notificationsCompleted % 30L == 0L) {
+                status("HID 通知完成：count=" + notificationsCompleted +
+                    " status=" + statusCode +
+                    (if (statusCode == BluetoothGatt.GATT_SUCCESS) "(GATT_SUCCESS)" else "(FAILED)") +
+                    "；device=" + device.address)
+            }
         }
         override fun onDescriptorReadRequest(
             device: BluetoothDevice, requestId: Int, offset: Int, descriptor: BluetoothGattDescriptor
