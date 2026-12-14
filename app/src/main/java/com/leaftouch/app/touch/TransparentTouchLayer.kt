@@ -16,6 +16,7 @@ class TransparentTouchLayer(
     private val bleDigitizer: BleHidDigitizerServer?
 ) : View(context) {
     private var bleGesture = false
+    private var moveReportCount = 0
 
     init { setBackgroundColor(0x00000000) }
 
@@ -23,23 +24,27 @@ class TransparentTouchLayer(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 bleGesture = bleDigitizer != null
-                if (bleGesture) sendBleReport(event)
+                if (bleGesture) sendBleReport(event, trace = "DOWN")
+                else Log.w("LeafTouchTouch", "DOWN received but BLE Digitizer is null")
                 return true
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
-                if (bleGesture) sendBleReport(event)
+                if (bleGesture) sendBleReport(event, trace = "POINTER_DOWN")
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (bleGesture) sendBleReport(event)
+                if (bleGesture) {
+                    moveReportCount++
+                    sendBleReport(event, trace = if (moveReportCount % 15 == 0) "MOVE" else null)
+                }
                 return true
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                if (bleGesture) sendBleReport(event, event.actionIndex)
+                if (bleGesture) sendBleReport(event, event.actionIndex, "POINTER_UP")
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (bleGesture) sendBleRelease()
+                if (bleGesture) sendBleRelease(if (event.actionMasked == MotionEvent.ACTION_CANCEL) "CANCEL" else "UP")
                 bleGesture = false
                 return true
             }
@@ -51,7 +56,7 @@ class TransparentTouchLayer(
      * Report ID 1 payload: two 6-byte contact slots and Contact Count.
      * Each contact: Tip Switch + In Range, Contact Identifier, X(16), Y(16).
      */
-    private fun sendBleReport(event: MotionEvent, excludedIndex: Int = -1) {
+    private fun sendBleReport(event: MotionEvent, excludedIndex: Int = -1, trace: String? = null) {
         val server = bleDigitizer ?: return
         val indices = (0 until event.pointerCount).filter { it != excludedIndex }.take(2)
         val payload = ByteArray(13)
@@ -69,10 +74,18 @@ class TransparentTouchLayer(
             payload[base + 5] = ((y shr 8) and 0xFF).toByte()
         }
         payload[12] = indices.size.toByte()
-        server.sendTouchReport(payload)
+        val accepted = server.sendTouchReport(payload)
+        if (trace != null) {
+            val points = indices.joinToString(";") { index ->
+                "id=" + event.getPointerId(index) + " x=" + event.getX(index).roundToInt() + " y=" + event.getY(index).roundToInt()
+            }
+            server.noteTouchInput(trace + " pointers=" + indices.size + " view=" + width + "x" + height + " " + points + " notifyAccepted=" + accepted)
+        }
     }
 
-    private fun sendBleRelease() {
-        bleDigitizer?.sendTouchReport(ByteArray(13))
+    private fun sendBleRelease(reason: String) {
+        val payload = ByteArray(13)
+        val accepted = bleDigitizer?.sendTouchReport(payload) ?: false
+        bleDigitizer?.noteTouchInput(reason + " release notifyAccepted=" + accepted)
     }
 }
