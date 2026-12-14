@@ -10,8 +10,6 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import com.leaftouch.app.hid.AndroidHidMouse
-import com.leaftouch.app.hid.HidMousePort
 import dev.aquiles.airplayandroidtv.*
 
 /**
@@ -37,20 +35,8 @@ class AirPlayReceiverService : Service(), AirPlayCallback {
     @Volatile private var startupError: String? = null
     private var nsd: AirPlayNsdService? = null
     private var audio: AirPlayAudioPlayer? = null
-    @Volatile private var hidMouse: AndroidHidMouse? = null
     @Volatile private var airPlayConnected = false
 
-    // Keep Bluetooth HID paired/connected, but expose input only during an AirPlay session.
-    private val gatedHidPort = object : HidMousePort {
-        override fun move(dx: Int, dy: Int) { if (airPlayConnected) hidMouse?.move(dx, dy) }
-        override fun leftClick() { if (airPlayConnected) hidMouse?.leftClick() }
-        override fun rightClick() { if (airPlayConnected) hidMouse?.rightClick() }
-        override fun scroll(vertical: Int, horizontal: Int) {
-            if (airPlayConnected) hidMouse?.scroll(vertical, horizontal)
-        }
-        override fun buttonDown() { if (airPlayConnected) hidMouse?.buttonDown() }
-        override fun buttonUp() { if (airPlayConnected) hidMouse?.buttonUp() }
-    }
     private var lastCodecConfig: Pair<ByteArray, Boolean>? = null
     private val receiverName by lazy { "LeafTouch-" + Build.MODEL }
 
@@ -89,19 +75,6 @@ class AirPlayReceiverService : Service(), AirPlayCallback {
             notifyError(startupError!!)
         }
     }
-
-    @Synchronized
-    fun initializeHid() {
-        if (hidMouse != null) return
-        try {
-            hidMouse = AndroidHidMouse(applicationContext)
-            Log.i(TAG, "Bluetooth HID initialized in foreground service")
-        } catch (t: Throwable) {
-            Log.e(TAG, "Bluetooth HID initialization failed", t)
-        }
-    }
-
-    fun hidMousePort(): HidMousePort = gatedHidPort
 
     fun setListener(newListener: Listener?) {
         listener = newListener
@@ -151,19 +124,16 @@ class AirPlayReceiverService : Service(), AirPlayCallback {
     override fun onAudioData(data: ByteArray, remoteNtpNs: Long) { audio?.process(data, remoteNtpNs) }
     override fun onAudioFlush() { audio?.flush() }
     override fun onConnected() {
-        // Enable touch only while the AirPlay session is active.
         airPlayConnected = true
-        Log.i(TAG, "AirPlay connected; HID touch gate enabled")
+        Log.i(TAG, "AirPlay connected; BLE Digitizer touch path active")
         // A reconnect may begin with inter frames. Re-send the most recent SPS/PPS
         // (or VPS/SPS/PPS) so a decoder recreated after disconnect can initialize.
         lastCodecConfig?.let { (data, h265) -> listener?.onVideoData(data, h265, 0L) }
         listener?.onConnected()
     }
     override fun onDisconnected() {
-        // Close the gate first, then release any held mouse button directly.
         airPlayConnected = false
-        hidMouse?.buttonUp()
-        Log.i(TAG, "AirPlay disconnected; HID touch gate disabled")
+        Log.i(TAG, "AirPlay disconnected; BLE Digitizer touch path idle")
         AvSync.reset()
         audio?.release()
         audio = null
@@ -174,12 +144,9 @@ class AirPlayReceiverService : Service(), AirPlayCallback {
 
     override fun onDestroy() {
         airPlayConnected = false
-        hidMouse?.buttonUp()
         listener = null
         audio?.release()
         audio = null
-        hidMouse?.close()
-        hidMouse = null
         runCatching { nsd?.unregister() }
         nsd = null
         if (started) runCatching { AirPlayBridge.nativeStop() }
