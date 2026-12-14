@@ -53,6 +53,7 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
     private val subscribers = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var reportsAttempted = 0L
     @Volatile private var reportsAccepted = 0L
+    @Volatile private var reportsWithoutSubscriber = 0L
 
     private val advCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settings: AdvertiseSettings) {
@@ -228,7 +229,17 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
 
     /** Sends the 13-byte input payload without the Report ID. */
     fun sendTouchReport(payload: ByteArray): Boolean {
-        if (payload.size != 13 || subscribers.isEmpty()) return false
+        if (payload.size != 13) {
+            status("Digitizer 报告长度错误：" + payload.size + "，预期 13")
+            return false
+        }
+        if (subscribers.isEmpty()) {
+            reportsWithoutSubscriber++
+            if (reportsWithoutSubscriber == 1L || reportsWithoutSubscriber % 30L == 0L) {
+                status("触摸事件已到达，但 iPhone 尚未订阅 BLE HID Report；无 Classic HID 回退")
+            }
+            return false
+        }
         val characteristic = reportChar ?: return false
         characteristic.value = payload
         var sent = false
