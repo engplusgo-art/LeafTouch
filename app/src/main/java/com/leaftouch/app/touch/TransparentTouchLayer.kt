@@ -40,11 +40,14 @@ class TransparentTouchLayer(
                 return true
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                if (bleGesture) sendBleReport(event, event.actionIndex, "POINTER_UP")
+                if (bleGesture) sendBleReport(event, liftedIndex = event.actionIndex, trace = "POINTER_UP")
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (bleGesture) sendBleRelease(if (event.actionMasked == MotionEvent.ACTION_CANCEL) "CANCEL" else "UP")
+                if (bleGesture) {
+                    if (event.actionMasked == MotionEvent.ACTION_UP) sendBleReport(event, liftedIndex = 0, trace = "UP")
+                    else sendBleRelease("CANCEL")
+                }
                 bleGesture = false
                 return true
             }
@@ -56,18 +59,18 @@ class TransparentTouchLayer(
      * Report ID 1 payload: two 6-byte contact slots and Contact Count.
      * Each contact: Tip Switch + In Range, Contact Identifier, X(16), Y(16).
      */
-    private fun sendBleReport(event: MotionEvent, excludedIndex: Int = -1, trace: String? = null) {
+    private fun sendBleReport(event: MotionEvent, liftedIndex: Int = -1, trace: String? = null) {
         val server = bleDigitizer ?: return
-        val indices = (0 until event.pointerCount).filter { it != excludedIndex }.take(2)
+        val indices = (0 until event.pointerCount).take(2)
         val payload = ByteArray(13)
         indices.forEachIndexed { slot, pointerIndex ->
             val base = slot * 6
-            payload[base] = 0x03
-            payload[base + 1] = event.getPointerId(pointerIndex).coerceIn(0, 2).toByte()
+            payload[base] = if (pointerIndex == liftedIndex) 0x00 else 0x01
+            payload[base + 1] = event.getPointerId(pointerIndex).coerceIn(0, 255).toByte()
             val maxX = (width - 1).coerceAtLeast(1).toFloat()
             val maxY = (height - 1).coerceAtLeast(1).toFloat()
-            val x = ((event.getX(pointerIndex) / maxX) * 32767f).roundToInt().coerceIn(0, 32767)
-            val y = ((event.getY(pointerIndex) / maxY) * 32767f).roundToInt().coerceIn(0, 32767)
+            val x = ((event.getX(pointerIndex) / maxX) * 10000f).roundToInt().coerceIn(0, 10000)
+            val y = ((event.getY(pointerIndex) / maxY) * 10000f).roundToInt().coerceIn(0, 32767)
             payload[base + 2] = (x and 0xFF).toByte()
             payload[base + 3] = ((x shr 8) and 0xFF).toByte()
             payload[base + 4] = (y and 0xFF).toByte()
