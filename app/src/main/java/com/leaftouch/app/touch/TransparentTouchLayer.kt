@@ -65,7 +65,7 @@ class TransparentTouchLayer(
         val payload = ByteArray(13)
         indices.forEachIndexed { slot, pointerIndex ->
             val base = slot * 6
-            payload[base] = if (pointerIndex == liftedIndex) 0x00 else 0x01
+            payload[base] = if (pointerIndex == liftedIndex) 0x00 else 0x03 // Tip Switch + In Range
             payload[base + 1] = event.getPointerId(pointerIndex).coerceIn(0, 255).toByte()
             val maxX = (width - 1).coerceAtLeast(1).toFloat()
             val maxY = (height - 1).coerceAtLeast(1).toFloat()
