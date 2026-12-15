@@ -28,9 +28,18 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
         private val MODEL = UUID.fromString("00002a24-0000-1000-8000-00805f9b34fb")
         private val CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private val REPORT_REF = UUID.fromString("00002908-0000-1000-8000-00805f9b34fb")
-        // Touch-only map follows the verified IceScreenTouch two-contact Digitizer layout.
-        // Report ID 2; each Finger is Tip(1)+padding(7)+ContactID(8)+X(16)+Y(16).
+        // Composite HOGP map: relative mouse (Report ID 1) plus two-contact
+        // absolute Digitizer (Report ID 2). The report-reference descriptor on
+        // each Report characteristic identifies the corresponding report ID.
         private val REPORT_MAP_BYTES = byteArrayOf(
+            // Mouse: 3 buttons, padding, relative X/Y.
+            0x05,0x01,0x09,0x02,0xA1.toByte(),0x01,0x85.toByte(),0x01,
+            0x09,0x01,0xA1.toByte(),0x00,0x05,0x09,0x19,0x01,0x29,0x03,
+            0x15,0x00,0x25,0x01,0x95.toByte(),0x03,0x75,0x01,0x81.toByte(),0x02,
+            0x95.toByte(),0x01,0x75,0x05,0x81.toByte(),0x03,
+            0x05,0x01,0x09,0x30,0x09,0x31,0x15,0x81.toByte(),0x25,0x7F,
+            0x75,0x08,0x95.toByte(),0x02,0x81.toByte(),0x06,0xC0.toByte(),0xC0.toByte(),
+            // Absolute two-contact Digitizer, Report ID 2.
             0x05,0x0D,0x09,0x04,0xA1.toByte(),0x01,0x85.toByte(),0x02,
             0x05,0x0D,0x09,0x22,0xA1.toByte(),0x02,
             0x09,0x42,0x15,0x00,0x25,0x01,0x75,0x01,0x95.toByte(),0x01,0x81.toByte(),0x02,
@@ -56,8 +65,10 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
     private var advertiser: BluetoothLeAdvertiser? = null
     private var advertising = false
     private var services = ArrayDeque<BluetoothGattService>()
-    private var reportChar: BluetoothGattCharacteristic? = null
-    private val subscribers = ConcurrentHashMap.newKeySet<String>()
+    private var touchReportChar: BluetoothGattCharacteristic? = null
+    private var mouseReportChar: BluetoothGattCharacteristic? = null
+    private val touchSubscribers = ConcurrentHashMap.newKeySet<String>()
+    private val mouseSubscribers = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var reportsAttempted = 0L
     @Volatile private var reportsAccepted = 0L
     @Volatile private var reportsWithoutSubscriber = 0L
@@ -83,7 +94,10 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
             else status("停止后续服务注册；未启动广播")
         }
         override fun onConnectionStateChange(device: BluetoothDevice, statusCode: Int, newState: Int) {
-            if (newState != BluetoothProfile.STATE_CONNECTED) subscribers.remove(device.address)
+            if (newState != BluetoothProfile.STATE_CONNECTED) {
+                touchSubscribers.remove(device.address)
+                mouseSubscribers.remove(device.address)
+            }
             val stateName = when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> "CONNECTED"
                 BluetoothProfile.STATE_CONNECTING -> "CONNECTING"
@@ -132,10 +146,18 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
         ) {
             var result = BluetoothGatt.GATT_SUCCESS
             if (descriptor.uuid == CCCD && descriptor.characteristic?.uuid == REPORT) {
-                if (value.contentEquals(byteArrayOf(1,0))) subscribers.add(device.address)
-                else subscribers.remove(device.address)
+                val reportId = descriptor.characteristic?.getDescriptor(REPORT_REF)?.value
+                    ?.firstOrNull()?.toInt()?.and(0xFF)
+                val enabled = value.contentEquals(byteArrayOf(1,0))
+                when (reportId) {
+                    1 -> if (enabled) mouseSubscribers.add(device.address) else mouseSubscribers.remove(device.address)
+                    2 -> if (enabled) touchSubscribers.add(device.address) else touchSubscribers.remove(device.address)
+                    else -> result = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
+                }
                 descriptor.value = value
-                status("HID Report CCCD 写入：" + value.joinToString { "%02X".format(it) } + "；已订阅=" + (device.address in subscribers))
+                status("HID Report CCCD：ID=" + reportId + " enabled=" + enabled +
+                    "；mouseSubscribers=" + mouseSubscribers.size +
+                    " touchSubscribers=" + touchSubscribers.size)
             } else {
                 result = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
                 status("收到不支持的描述符写入：" + descriptor.uuid)
@@ -195,16 +217,25 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
         hid.addCharacteristic(readChar(REPORT_MAP, REPORT_MAP_BYTES))
         hid.addCharacteristic(BluetoothGattCharacteristic(CONTROL,
             BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE, BluetoothGattCharacteristic.PERMISSION_WRITE))
-        val input = BluetoothGattCharacteristic(REPORT,
-            BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
-            BluetoothGattCharacteristic.PERMISSION_READ)
-        input.value = ByteArray(13)
-        input.addDescriptor(BluetoothGattDescriptor(CCCD,
-            BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE))
-        input.addDescriptor(BluetoothGattDescriptor(REPORT_REF, BluetoothGattDescriptor.PERMISSION_READ).apply {
-            value = byteArrayOf(2,1) // Report ID 2, Input report
-        })
-        hid.addCharacteristic(input); reportChar = input
+        fun inputReport(reportId: Int, initialValue: ByteArray): BluetoothGattCharacteristic {
+            return BluetoothGattCharacteristic(REPORT,
+                BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                BluetoothGattCharacteristic.PERMISSION_READ).apply {
+                value = initialValue
+                addDescriptor(BluetoothGattDescriptor(CCCD,
+                    BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE))
+                addDescriptor(BluetoothGattDescriptor(REPORT_REF, BluetoothGattDescriptor.PERMISSION_READ).apply {
+                    value = byteArrayOf(reportId.toByte(), 1) // Report ID, Input report
+                })
+            }
+        }
+        val mouseInput = inputReport(1, ByteArray(3))
+        val touchInput = inputReport(2, ByteArray(13))
+        // Same standard Report characteristic UUID; Report Reference distinguishes IDs.
+        hid.addCharacteristic(mouseInput)
+        hid.addCharacteristic(touchInput)
+        mouseReportChar = mouseInput
+        touchReportChar = touchInput
         hid.addCharacteristic(BluetoothGattCharacteristic(PROTOCOL,
             BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
             BluetoothGattCharacteristic.PERMISSION_READ or BluetoothGattCharacteristic.PERMISSION_WRITE).apply {
@@ -252,17 +283,17 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
             status("Digitizer 报告长度错误：" + payload.size + "，预期 13")
             return false
         }
-        if (subscribers.isEmpty()) {
+        if (touchSubscribers.isEmpty()) {
             reportsWithoutSubscriber++
             if (reportsWithoutSubscriber == 1L || reportsWithoutSubscriber % 30L == 0L) {
-                status("触摸事件已到达，但 iPhone 尚未订阅 BLE HID Report；无 Classic HID 回退")
+                status("触摸事件已到达，但 iPhone 尚未订阅 Digitizer Report ID 2")
             }
             return false
         }
-        val characteristic = reportChar ?: return false
+        val characteristic = touchReportChar ?: return false
         characteristic.value = payload
         var sent = false
-        for (address in subscribers.toList()) {
+        for (address in touchSubscribers.toList()) {
             reportsAttempted++
             try {
                 val device = adapter?.getRemoteDevice(address) ?: continue
@@ -285,7 +316,7 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
         }
         if (reportsAttempted == 1L || reportsAttempted % 20L == 0L || !sent) {
             status("Digitizer 报告发送：attempt=" + reportsAttempted +
-                " accepted=" + reportsAccepted + " subscribers=" + subscribers.size +
+                " accepted=" + reportsAccepted + " subscribers=" + touchSubscribers.size +
                 " payload=" + payload.joinToString(" ") { "%02X".format(it) } +
                 " acceptedNow=" + sent)
         }
@@ -306,7 +337,7 @@ class BleHidDigitizerServer(context: Context, private val onStatus: (String) -> 
     override fun close() {
         try {
             if (advertising) advertiser?.stopAdvertising(advCallback)
-            advertising = false; subscribers.clear(); server?.close(); server = null
+            advertising = false; touchSubscribers.clear(); mouseSubscribers.clear(); server?.close(); server = null
         } catch (e: SecurityException) { Log.w(TAG, "BLE HID cleanup permission failure", e) }
     }
 }
