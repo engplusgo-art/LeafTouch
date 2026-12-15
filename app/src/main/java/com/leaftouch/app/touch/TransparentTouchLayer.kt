@@ -56,8 +56,8 @@ class TransparentTouchLayer(
     }
 
     /**
-     * Report ID 1 payload: two 6-byte contact slots and Contact Count.
-     * Each contact: Tip Switch + In Range, Contact Identifier, X(16), Y(16).
+     * Report ID 2 payload: two 6-byte contact slots and Contact Count.
+     * Each contact: Tip Switch, 7-bit padding, Contact Identifier, X(16), Y(16).
      */
     private fun sendBleReport(event: MotionEvent, liftedIndex: Int = -1, trace: String? = null) {
         val server = bleDigitizer ?: return
@@ -70,7 +70,7 @@ class TransparentTouchLayer(
             val maxX = (width - 1).coerceAtLeast(1).toFloat()
             val maxY = (height - 1).coerceAtLeast(1).toFloat()
             val x = ((event.getX(pointerIndex) / maxX) * 10000f).roundToInt().coerceIn(0, 10000)
-            val y = ((event.getY(pointerIndex) / maxY) * 10000f).roundToInt().coerceIn(0, 32767)
+            val y = ((event.getY(pointerIndex) / maxY) * 10000f).roundToInt().coerceIn(0, 10000)
             payload[base + 2] = (x and 0xFF).toByte()
             payload[base + 3] = ((x shr 8) and 0xFF).toByte()
             payload[base + 4] = (y and 0xFF).toByte()
