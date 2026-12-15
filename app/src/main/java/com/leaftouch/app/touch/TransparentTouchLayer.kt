@@ -76,7 +76,11 @@ class TransparentTouchLayer(
             payload[base + 4] = (y and 0xFF).toByte()
             payload[base + 5] = ((y shr 8) and 0xFF).toByte()
         }
-        payload[12] = indices.size.toByte()
+        // Contact Count counts only contacts whose Tip Switch is active.
+        // A lifted pointer remains in its final slot for this report, but must not
+        // be included in Contact Count (including the final ACTION_UP report).
+        val activeContactCount = indices.count { it != liftedIndex }
+        payload[12] = activeContactCount.toByte()
         val accepted = server.sendTouchReport(payload)
         if (trace != null) {
             val points = indices.joinToString(";") { index ->
